@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Unikraft Cloud xray VLESS 节点一键部署：WS 主用 + XHTTP 备用，直连 + CF 双链
+# Unikraft Cloud xray 节点一键部署：VLESS WS + VLESS XHTTP + Trojan WS + VMess WS，直连 + CF 双链
 # 用法：
 #   ./deploy.sh <你的 Unikraft 组织名>                                  # 默认：本地从 Dockerfile 构建
 #   ./deploy.sh <你的 Unikraft 组织名> --from-ghcr [GHCR 镜像地址]      # 用 GitHub 打好的镜像部署
@@ -56,6 +56,22 @@ if [ -z "${XHTTP_PATH:-}" ]; then
   printf 'XHTTP_PATH=%s\n' "$XHTTP_PATH" >> .env.local
   echo "[1/4] 已补生成 XHTTP_PATH"
 fi
+# 兼容旧版 .env.local（没有 Trojan/VMess 的情况）：补生成密码和路径，UUID 不变
+if [ -z "${TROJAN_PASSWORD:-}" ]; then
+  TROJAN_PASSWORD="$(python3 -c 'import secrets, string; print("".join(secrets.choice(string.ascii_letters+string.digits) for _ in range(20)))')"
+  printf 'TROJAN_PASSWORD=%s\n' "$TROJAN_PASSWORD" >> .env.local
+  echo "[1/4] 已补生成 TROJAN_PASSWORD"
+fi
+if [ -z "${TROJAN_WS_PATH:-}" ]; then
+  TROJAN_WS_PATH="/$(python3 -c 'import secrets; print(secrets.token_urlsafe(6).rstrip("="))')"
+  printf 'TROJAN_WS_PATH=%s\n' "$TROJAN_WS_PATH" >> .env.local
+  echo "[1/4] 已补生成 TROJAN_WS_PATH"
+fi
+if [ -z "${VMESS_WS_PATH:-}" ]; then
+  VMESS_WS_PATH="/$(python3 -c 'import secrets; print(secrets.token_urlsafe(6).rstrip("="))')"
+  printf 'VMESS_WS_PATH=%s\n' "$VMESS_WS_PATH" >> .env.local
+  echo "[1/4] 已补生成 VMESS_WS_PATH"
+fi
 
 # 2. 登录（已登录会直接过）
 echo "[2/4] 登录 Unikraft Cloud（会打开浏览器）…"
@@ -74,15 +90,18 @@ fi
 
 # 4. 创建实例：sin 新加坡，256M 内存（xray 够用），scale-to-zero 关掉（节点要常驻接长连接）
 #    443:8080/http+tls = WS 主用；8443:8081/tls = XHTTP 备用（8443 只能用 tls，不能加 http）
-echo "[4/4] 创建实例（metro=$METRO，443:8080 WS + 8443:8081 XHTTP，scale-to-zero=off，restart=always）…"
+echo "[4/4] 创建实例（metro=$METRO，443:8080 VLESS WS + 8443:8081 VLESS XHTTP + 2053:8082 Trojan WS + 2083:8083 VMess WS，scale-to-zero=off，restart=always）…"
 unikraft run --metro "$METRO" \
   --name xray-node \
   -m 256M --vcpus 1 \
   -p 443:8080/http+tls \
   -p 8443:8081/tls \
+  -p 2053:8082/tls \
+  -p 2083:8083/tls \
   --scale-to-zero policy=off \
   --restart always \
   -e "UUID=$UUID" -e "WS_PATH=$WS_PATH" -e "XHTTP_PATH=$XHTTP_PATH" \
+  -e "TROJAN_PASSWORD=$TROJAN_PASSWORD" -e "TROJAN_WS_PATH=$TROJAN_WS_PATH" -e "VMESS_WS_PATH=$VMESS_WS_PATH" \
   --image "$IMAGE" --follow
 
 echo
@@ -92,10 +111,12 @@ read -rp "CF 域名（可选，已接 Cloudflare 的自有域名，没有就直�
 
 if [ -n "${CF_DOMAIN:-}" ]; then
   python3 ./gen_links.py --domain "$DOMAIN" --cf-domain "$CF_DOMAIN" \
-    --uuid "$UUID" --ws-path "$WS_PATH" --xhttp-path "$XHTTP_PATH" --out-dir ./node-out
+    --uuid "$UUID" --ws-path "$WS_PATH" --xhttp-path "$XHTTP_PATH" \
+    --trojan-password "$TROJAN_PASSWORD" --trojan-ws-path "$TROJAN_WS_PATH" --vmess-ws-path "$VMESS_WS_PATH" --out-dir ./node-out
 else
   python3 ./gen_links.py --domain "$DOMAIN" \
-    --uuid "$UUID" --ws-path "$WS_PATH" --xhttp-path "$XHTTP_PATH" --out-dir ./node-out
+    --uuid "$UUID" --ws-path "$WS_PATH" --xhttp-path "$XHTTP_PATH" \
+    --trojan-password "$TROJAN_PASSWORD" --trojan-ws-path "$TROJAN_WS_PATH" --vmess-ws-path "$VMESS_WS_PATH" --out-dir ./node-out
   echo
   echo "只生成了直连链。以后接好 CF 域名了，再跑一次就能补 CF 链（UUID/路径不变）："
   echo "  python3 ./gen_links.py --domain \"$DOMAIN\" --cf-domain <你的CF域名> --uuid \"$UUID\" --ws-path \"$WS_PATH\" --xhttp-path \"$XHTTP_PATH\" --out-dir ./node-out"

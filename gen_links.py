@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""生成 Unikraft 节点的全套交付物：直连 + CF 双链，WS 主用 + XHTTP 备用。
+"""生成 Unikraft 节点的全套交付物：直连 + CF 双链，VLESS WS 主用 + VLESS XHTTP 备用 + Trojan WS + VMess WS。
 
 只依赖 Python 标准库（二维码可选，需 qrcode+Pillow，缺了也不报错）。
 用法：
@@ -9,9 +9,9 @@
         --uuid <UUID> --ws-path /abc --xhttp-path /def --out-dir ./node-out
 
 输出：
-    links.txt       2 条直连（WS 443 + XHTTP 8443），有 CF 域名时再加 2 条 CF 链
-    clash.yaml      全部 4 条（mihomo >= 1.19.22 才支持 XHTTP；低版本只用 WS 那两条）
-    sing-box.json   只含 WS 的 2 条 —— sing-box 任何版本都不支持 XHTTP，别把 XHTTP 往里加
+    links.txt       4 条直连（VLESS WS 443 + VLESS XHTTP 8443 + Trojan WS 2053 + VMess WS 2083），有 CF 域名时再加 4 条 CF 链，共 8 条
+    clash.yaml      全部条目（mihomo >= 1.19.22 才支持 XHTTP；低版本只用 WS 那几条）
+    sing-box.json   VLESS WS + Trojan WS + VMess WS —— sing-box 任何版本都不支持 XHTTP，别把 XHTTP 往里加
     node.json       清单（不含 UUID 以外的秘密）
     node-ws-direct.png  主用 WS 直连的二维码（有 qrcode 库时才生成）
 
@@ -44,19 +44,48 @@ def build_xhttp_link(host, uuid, port, path, name):
     return f"vless://{uuid}@{host}:{port}?{q}#{urllib.parse.quote(name)}"
 
 
+def build_trojan_link(host, password, port, path, name):
+    q = urllib.parse.urlencode({
+        "security": "tls", "sni": host, "fp": "chrome",
+        "type": "ws", "host": host, "path": path,
+    })
+    return f"trojan://{urllib.parse.quote(password, safe='')}@{host}:{port}?{q}#{urllib.parse.quote(name)}"
+
+
+def build_vmess_link(host, uuid, port, path, name):
+    import base64
+    obj = {
+        "v": "2", "ps": name, "add": host, "port": str(port), "id": uuid,
+        "aid": "0", "scy": "auto", "net": "ws", "type": "none",
+        "host": host, "path": path, "tls": "tls", "sni": host, "fp": "chrome",
+    }
+    raw = json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode()
+    return "vmess://" + base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
 def clash_yaml(entries):
-    """entries: list of dicts {name, host, port, uuid, transport, path, mode?}。手写最小 YAML，不依赖 PyYAML。"""
+    """entries: dicts with keys: name, proto (vless/trojan/vmess), host, port,
+    uuid/password, transport (ws/xhttp), path. Hand-written minimal YAML."""
     lines = ["proxies:"]
     for e in entries:
+        proto = e.get("proto", "vless")
         lines += [
             f"  - name: \"{e['name']}\"",
-            "    type: vless",
+            f"    type: {proto}",
             f"    server: {e['host']}",
             f"    port: {e['port']}",
-            f"    uuid: {e['uuid']}",
+        ]
+        if proto == "trojan":
+            lines.append(f"    password: {e['password']}")
+        else:
+            lines.append(f"    uuid: {e['uuid']}")
+            if proto == "vmess":
+                lines.append("    alterId: 0")
+                lines.append("    cipher: auto")
+        lines += [
             "    tls: true",
             f"    servername: {e['host']}",
-            "    fingerprint: chrome",
+            "    client-fingerprint: chrome",
             f"    network: {e['transport']}",
         ]
         if e["transport"] == "ws":
@@ -93,17 +122,33 @@ def clash_yaml(entries):
     return "\n".join(lines)
 
 
-def singbox_json(ws_entries):
+def singbox_json(entries):
+    """sing-box: VLESS WS + Trojan WS + VMess WS. XHTTP excluded (sing-box does not support it)."""
     outbounds = []
-    for e in ws_entries:
-        outbounds.append({
-            "type": "vless", "tag": e["name"], "server": e["host"],
-            "server_port": e["port"], "uuid": e["uuid"],
-            "tls": {"enabled": True, "server_name": e["host"],
-                    "utls": {"enabled": True, "fingerprint": "chrome"}},
-            "transport": {"type": "ws", "path": e["path"],
-                          "headers": {"Host": e["host"]}},
-        })
+    for e in entries:
+        if e["transport"] == "xhttp":
+            continue
+        tls = {"enabled": True, "server_name": e["host"],
+               "utls": {"enabled": True, "fingerprint": "chrome"}}
+        transport = {"type": "ws", "path": e["path"], "headers": {"Host": e["host"]}}
+        if e.get("proto", "vless") == "trojan":
+            outbounds.append({
+                "type": "trojan", "tag": e["name"], "server": e["host"],
+                "server_port": e["port"], "password": e["password"],
+                "tls": tls, "transport": transport,
+            })
+        elif e.get("proto", "vless") == "vmess":
+            outbounds.append({
+                "type": "vmess", "tag": e["name"], "server": e["host"],
+                "server_port": e["port"], "uuid": e["uuid"], "alter_id": 0,
+                "security": "auto", "tls": tls, "transport": transport,
+            })
+        else:
+            outbounds.append({
+                "type": "vless", "tag": e["name"], "server": e["host"],
+                "server_port": e["port"], "uuid": e["uuid"],
+                "tls": tls, "transport": transport,
+            })
     outbounds.append({"type": "direct", "tag": "direct"})
     return {"outbounds": outbounds}
 
@@ -115,6 +160,9 @@ def main():
     ap.add_argument("--uuid", required=True)
     ap.add_argument("--ws-path", default="/ws")
     ap.add_argument("--xhttp-path", default="/xhttp")
+    ap.add_argument("--trojan-password", default=None)
+    ap.add_argument("--trojan-ws-path", default="/trojan-ws")
+    ap.add_argument("--vmess-ws-path", default="/vmess-ws")
     ap.add_argument("--out-dir", required=True)
     args = ap.parse_args()
 
@@ -123,28 +171,46 @@ def main():
     except ValueError:
         print(f"[FAIL] UUID 非法: {args.uuid}", file=sys.stderr)
         return 2
-    for p, label in [(args.ws_path, "WS"), (args.xhttp_path, "XHTTP")]:
+    for p, label in [(args.ws_path, "WS"), (args.xhttp_path, "XHTTP"), (args.trojan_ws_path, "Trojan WS"), (args.vmess_ws_path, "VMess WS")]:
         if not p.startswith("/"):
             print(f"[FAIL] {label} 路径必须以 / 开头: {p}", file=sys.stderr)
             return 2
 
     entries = [
-        {"name": "Unikraft-WS-Direct", "host": args.domain, "port": 443,
+        {"name": "Unikraft-WS-Direct", "host": args.domain, "port": 443, "proto": "vless",
          "uuid": args.uuid, "transport": "ws", "path": args.ws_path,
          "link": build_ws_link(args.domain, args.uuid, 443, args.ws_path, "Unikraft-WS-Direct")},
-        {"name": "Unikraft-XHTTP-Direct", "host": args.domain, "port": 8443,
+        {"name": "Unikraft-XHTTP-Direct", "host": args.domain, "port": 8443, "proto": "vless",
          "uuid": args.uuid, "transport": "xhttp", "path": args.xhttp_path,
          "link": build_xhttp_link(args.domain, args.uuid, 8443, args.xhttp_path, "Unikraft-XHTTP-Direct")},
     ]
+    if args.trojan_password:
+        entries += [
+            {"name": "Unikraft-Trojan-Direct", "host": args.domain, "port": 2053, "proto": "trojan",
+             "password": args.trojan_password, "transport": "ws", "path": args.trojan_ws_path,
+             "link": build_trojan_link(args.domain, args.trojan_password, 2053, args.trojan_ws_path, "Unikraft-Trojan-Direct")},
+            {"name": "Unikraft-VMess-Direct", "host": args.domain, "port": 2083, "proto": "vmess",
+             "uuid": args.uuid, "transport": "ws", "path": args.vmess_ws_path,
+             "link": build_vmess_link(args.domain, args.uuid, 2083, args.vmess_ws_path, "Unikraft-VMess-Direct")},
+        ]
     if args.cf_domain:
         entries += [
-            {"name": "Unikraft-WS-CF", "host": args.cf_domain, "port": 443,
+            {"name": "Unikraft-WS-CF", "host": args.cf_domain, "port": 443, "proto": "vless",
              "uuid": args.uuid, "transport": "ws", "path": args.ws_path,
              "link": build_ws_link(args.cf_domain, args.uuid, 443, args.ws_path, "Unikraft-WS-CF")},
-            {"name": "Unikraft-XHTTP-CF", "host": args.cf_domain, "port": 8443,
+            {"name": "Unikraft-XHTTP-CF", "host": args.cf_domain, "port": 8443, "proto": "vless",
              "uuid": args.uuid, "transport": "xhttp", "path": args.xhttp_path,
              "link": build_xhttp_link(args.cf_domain, args.uuid, 8443, args.xhttp_path, "Unikraft-XHTTP-CF")},
         ]
+        if args.trojan_password:
+            entries += [
+                {"name": "Unikraft-Trojan-CF", "host": args.cf_domain, "port": 2053, "proto": "trojan",
+                 "password": args.trojan_password, "transport": "ws", "path": args.trojan_ws_path,
+                 "link": build_trojan_link(args.cf_domain, args.trojan_password, 2053, args.trojan_ws_path, "Unikraft-Trojan-CF")},
+                {"name": "Unikraft-VMess-CF", "host": args.cf_domain, "port": 2083, "proto": "vmess",
+                 "uuid": args.uuid, "transport": "ws", "path": args.vmess_ws_path,
+                 "link": build_vmess_link(args.cf_domain, args.uuid, 2083, args.vmess_ws_path, "Unikraft-VMess-CF")},
+            ]
 
     out = os.path.abspath(args.out_dir)
     os.makedirs(out, exist_ok=True)
@@ -153,9 +219,8 @@ def main():
             f.write(f"# {e['name']}\n{e['link']}\n\n")
     with open(os.path.join(out, "clash.yaml"), "w", encoding="utf-8") as f:
         f.write(clash_yaml(entries))
-    ws_entries = [e for e in entries if e["transport"] == "ws"]
     with open(os.path.join(out, "sing-box.json"), "w", encoding="utf-8") as f:
-        f.write(json.dumps(singbox_json(ws_entries), indent=2, ensure_ascii=False) + "\n")
+        f.write(json.dumps(singbox_json(entries), indent=2, ensure_ascii=False) + "\n")
 
     qr_done = False
     try:
@@ -174,8 +239,8 @@ def main():
         "ws_path": args.ws_path, "xhttp_path": args.xhttp_path,
         "links": [{"name": e["name"], "link": e["link"]} for e in entries],
         "notes": [
-            "主用 WS（443），备用 XHTTP（8443，mode=packet-up）。",
-            "sing-box.json 只含 WS：sing-box 不支持 XHTTP，XHTTP 请用 v2rayNG / NekoBox / mihomo>=1.19.22。",
+            "主用 XHTTP（8443，mode=packet-up，Bettbox 833ms 最快），WS（443）备用；Trojan WS（2053）与 VMess WS（2083，复用同一 UUID）为兼容性备用。",
+            "sing-box.json 含 VLESS WS + Trojan WS + VMess WS，不含 XHTTP：sing-box 不支持 XHTTP，XHTTP 请用 v2rayNG / NekoBox / mihomo>=1.19.22。",
             "Unikraft Hobby 免费档无公开月流量上限数字，别当无限流量用；只做个人自用，别公开分享。",
             "CF 链需要域名已托管到 Cloudflare 且开了小黄云（Proxied），SSL 模式 Full (Strict)。",
         ],
