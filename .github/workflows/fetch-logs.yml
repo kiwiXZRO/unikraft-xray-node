@@ -1,0 +1,49 @@
+# 只读：拉取 xray-node 实例的启动日志和当前状态，不改任何东西。
+# 用途：确认重启后 entrypoint 实际用的 WS_PATH / XHTTP_PATH，
+# 以及 xray 有没有报错。绝不新建/删除/重启实例或服务，不改域名和端口。
+name: Fetch instance logs
+
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: "实例名字"
+        required: true
+        default: "xray-node"
+
+permissions:
+  contents: read
+
+jobs:
+  logs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Unikraft CLI
+        run: curl --proto '=https' --tlsv1.2 -fsSL https://unikraft.com/cli/install.sh | sh
+      - name: Log in and detect organization
+        id: login
+        run: |
+          trap 'rm -f /tmp/ukc-token' EXIT
+          printf '%s' "${{ secrets.UKC_TOKEN }}" > /tmp/ukc-token
+          chmod 600 /tmp/ukc-token
+          ok=0
+          for i in 1 2 3; do
+            if unikraft login --token /tmp/ukc-token; then ok=1; break; fi
+            echo "登录失败，10 秒后重试（第 $i/3 次）…"
+            sleep 10
+          done
+          test "$ok" = 1
+          ORG=$(awk '/^[[:space:]]*organization:/ {print $2; exit}' ~/.config/unikraft/config.yaml | tr -d '"')
+          if [ -z "$ORG" ]; then echo "::error::无法自动识别组织"; exit 1; fi
+          unikraft login --token /tmp/ukc-token --organization "$ORG"
+          echo "组织：$ORG" >> "$GITHUB_OUTPUT"
+          echo "组织：$ORG"
+      - name: Show instance status and logs
+        run: |
+          echo "=== instance ==="
+          unikraft instances get ${{ inputs.name }} || true
+          echo "=== services ==="
+          unikraft services list || true
+          unikraft services get dark-monkey-u13abwyo || true
+          echo "=== logs (last 100 lines) ==="
+          unikraft instances logs ${{ inputs.name }} | tail -n 100 || true
