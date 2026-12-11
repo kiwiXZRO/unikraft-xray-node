@@ -1,0 +1,88 @@
+# 给已有服务组加自定义域名 we.spp.pp.ua，不删实例、不重建、不换原域名。
+# 用途：让 Unikraft 网关认 we.spp.pp.ua 并自动向 Let's Encrypt 申请该域名的证书，
+# 这样 Cloudflare 回源时 SNI 对得上，525 才能消失。
+# 触发：只手动触发（Actions -> Add custom domain -> Run workflow）。
+# 流程：登录 -> 确认服务组存在并记录加之前的域名 -> services edit 加域名
+#       -> 轮询 certificates list 最多 5 分钟等证书变 valid -> 再查服务组确认
+#         两个域名都在 -> curl 测 https://we.spp.pp.ua/ 和 4 个端口。
+# 安全：服务组找不到时直接报错退出，绝不新建实例/服务；不删除任何东西；不重启实例。
+name: Add custom domain
+
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: "服务组名"
+        required: true
+        default: "dark-monkey-u13abwyo"
+      domain:
+        description: "自定义域名"
+        required: true
+        default: "we.spp.pp.ua"
+
+permissions:
+  contents: read
+
+jobs:
+  add-domain:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Unikraft CLI
+        run: curl --proto '=https' --tlsv1.2 -fsSL https://unikraft.com/cli/install.sh | sh
+      - name: Log in and detect organization
+        id: login
+        run: |
+          trap 'rm -f /tmp/ukc-token' EXIT
+          printf '%s' "${{ secrets.UKC_TOKEN }}" > /tmp/ukc-token
+          chmod 600 /tmp/ukc-token
+          ok=0
+          for i in 1 2 3; do
+            if unikraft login --token /tmp/ukc-token; then ok=1; break; fi
+            echo "登录失败，10 秒后重试（第 $i/3 次）…"
+            sleep 10
+          done
+          test "$ok" = 1
+          ORG=$(awk '/^[[:space:]]*organization:/ {print $2; exit}' ~/.config/unikraft/config.yaml | tr -d '"')
+          if [ -z "$ORG" ]; then echo "::error::无法自动识别组织"; exit 1; fi
+          unikraft login --token /tmp/ukc-token --organization "$ORG"
+          echo "org=$ORG" >> "$GITHUB_OUTPUT"
+          echo "组织：$ORG"
+      - name: Show service before change
+        run: |
+          unikraft services list || true
+          unikraft services get ${{ inputs.service }} || { echo "::error::找不到服务组 ${{ inputs.service }}，停止，不新建"; exit 1; }
+          echo "=== certificates before ==="
+          unikraft certificates list || true
+      - name: Add custom domain to service
+        run: |
+          set -o pipefail
+          unikraft services edit ${{ inputs.service }} \
+            --domain ${{ inputs.domain }} \
+            | tee /tmp/domain.log
+          echo "=== service after edit ==="
+          unikraft services get ${{ inputs.service }} || true
+      - name: Wait for certificate to become valid (up to 5 min)
+        run: |
+          for i in $(seq 1 10); do
+            echo "--- 第 $i/10 次检查证书 ---"
+            unikraft certificates list || true
+            if unikraft certificates list 2>/dev/null | grep -i "${{ inputs.domain }}" | grep -qi "valid"; then
+              echo "证书已 valid"
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::warning::5 分钟后证书仍未显示 valid，请看上面 certificates list 的实际状态"
+      - name: Verify service and test CF domain
+        run: |
+          echo "=== service final ==="
+          unikraft services get ${{ inputs.service }} || true
+          echo "=== certificates final ==="
+          unikraft certificates list || true
+          echo "=== curl we.spp.pp.ua (expect 404 from Xray root if OK) ==="
+          curl -sS -o /dev/null -w "root: %{http_code}\n" --max-time 20 "https://we.spp.pp.ua/" || true
+          for p in 443 8443 2053 2083; do
+            curl -sS -o /dev/null -w "port $p: %{http_code}\n" --max-time 20 "https://we.spp.pp.ua:$p/" || echo "port $p: curl failed"
+          done
+          echo "=== curl direct domain for comparison ==="
+          curl -sS -o /dev/null -w "direct: %{http_code}\n" --max-time 20 "https://dark-monkey-u13abwyo.sin.unikraft.app/" || true
