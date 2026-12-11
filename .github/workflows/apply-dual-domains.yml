@@ -1,0 +1,68 @@
+# 真正把原域名加回来：一次传两个域名，让服务同时挂两个域名。
+# 前置 dry-run 已验证：同时传两个 --domain，patch 里两个都在；
+# 只传一个会顶掉另一个。绝不能只传原域名。
+# 流程：登录 -> services get 记录改前状态 -> services edit 传两个域名
+#       -> services get 确认两个域名都在 -> certificates list 确认证书状态
+#       -> curl 验直连域名和 CF 域名根目录（直连应回 Xray 空 404，不再是
+#         "Service not found"；CF 仍应回空 404）。
+# 安全：只改服务组的域名列表，不改端口、镜像、环境变量；不删实例、不重启。
+name: Apply dual domains
+
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: "服务组名"
+        required: true
+        default: "dark-monkey-u13abwyo"
+
+permissions:
+  contents: read
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Unikraft CLI
+        run: curl --proto '=https' --tlsv1.2 -fsSL https://unikraft.com/cli/install.sh | sh
+      - name: Log in and detect organization
+        id: login
+        run: |
+          trap 'rm -f /tmp/ukc-token' EXIT
+          printf '%s' "${{ secrets.UKC_TOKEN }}" > /tmp/ukc-token
+          chmod 600 /tmp/ukc-token
+          ok=0
+          for i in 1 2 3; do
+            if unikraft login --token /tmp/ukc-token; then ok=1; break; fi
+            echo "登录失败，10 秒后重试（第 $i/3 次）…"
+            sleep 10
+          done
+          test "$ok" = 1
+          ORG=$(awk '/^[[:space:]]*organization:/ {print $2; exit}' ~/.config/unikraft/config.yaml | tr -d '"')
+          if [ -z "$ORG" ]; then echo "::error::无法自动识别组织"; exit 1; fi
+          unikraft login --token /tmp/ukc-token --organization "$ORG"
+          echo "org=$ORG" >> "$GITHUB_OUTPUT"
+          echo "组织：$ORG"
+      - name: Show service before change
+        run: |
+          unikraft services get ${{ inputs.service }} || { echo "::error::找不到服务组 ${{ inputs.service }}，停止，不新建"; exit 1; }
+      - name: Apply both domains together
+        run: |
+          set -o pipefail
+          unikraft services edit ${{ inputs.service }} \
+            --domain we.spp.pp.ua \
+            --domain dark-monkey-u13abwyo.sin.unikraft.app \
+            | tee /tmp/domains.log
+          echo "=== service after edit ==="
+          unikraft services get ${{ inputs.service }} || true
+          echo "=== certificates ==="
+          unikraft certificates list || true
+      - name: Verify both domains reach Xray
+        run: |
+          sleep 20
+          echo "=== direct domain (expect empty 404 from Xray, NOT 'Service not found') ==="
+          curl -sk --max-time 15 "https://dark-monkey-u13abwyo.sin.unikraft.app/" -o /tmp/direct.html -w "code %{http_code}, bytes %{size_download}\n" || true
+          if grep -qi "Service not found" /tmp/direct.html 2>/dev/null; then echo "::warning::直连仍返回 Service not found"; else echo "直连已到 Xray"; fi
+          echo "=== CF domain (expect empty 404) ==="
+          curl -sk --max-time 15 "https://we.spp.pp.ua/" -o /tmp/cf.html -w "code %{http_code}, bytes %{size_download}\n" || true
+          if grep -qi "Service not found" /tmp/cf.html 2>/dev/null; then echo "::warning::CF 仍返回 Service not found"; else echo "CF 仍到 Xray"; fi
