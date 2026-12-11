@@ -1,0 +1,68 @@
+# 把 443 和 8443 加回服务组，不删实例、不重建、不换域名。
+# 原因：fix-443 任务查到的 BEFORE 状态显示，服务组里现在只有 2053 和 2083，
+# 443 和 8443 都不在列表里。03:13 那次 services edit 只传了两个新端口，
+# 按 Unikraft CLI 的替换语义，它把端口列表整个换成了只含 2053/2083，
+# 443（VLESS WS）和 8443（VLESS XHTTP）就是那时丢的。443 必须用 http+tls，
+# 上次改成 tls-only 被服务端 400 拒绝，这次按原样加回。
+# 关键：一次传齐全部 4 个端口，避免再丢任何一个。
+# 流程：登录 -> services get 记录改前状态 -> services edit 一次传 4 个端口
+#       -> services get 确认 4 个都在 -> curl 验 443/8443/2053/2083。
+# 安全：只改服务组的端口列表，不改域名、镜像、环境变量；不重启实例。
+name: Restore ports 443 and 8443
+
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: "服务组名"
+        required: true
+        default: "dark-monkey-u13abwyo"
+
+permissions:
+  contents: read
+
+jobs:
+  restore-ports:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Unikraft CLI
+        run: curl --proto '=https' --tlsv1.2 -fsSL https://unikraft.com/cli/install.sh | sh
+      - name: Log in and detect organization
+        id: login
+        run: |
+          trap 'rm -f /tmp/ukc-token' EXIT
+          printf '%s' "${{ secrets.UKC_TOKEN }}" > /tmp/ukc-token
+          chmod 600 /tmp/ukc-token
+          ok=0
+          for i in 1 2 3; do
+            if unikraft login --token /tmp/ukc-token; then ok=1; break; fi
+            echo "登录失败，10 秒后重试（第 $i/3 次）…"
+            sleep 10
+          done
+          test "$ok" = 1
+          ORG=$(awk '/^[[:space:]]*organization:/ {print $2; exit}' ~/.config/unikraft/config.yaml | tr -d '"')
+          if [ -z "$ORG" ]; then echo "::error::无法自动识别组织"; exit 1; fi
+          unikraft login --token /tmp/ukc-token --organization "$ORG"
+          echo "org=$ORG" >> "$GITHUB_OUTPUT"
+          echo "组织：$ORG"
+      - name: Show service before change
+        run: |
+          unikraft services get ${{ inputs.service }} || { echo "::error::找不到服务组 ${{ inputs.service }}，停止，不新建"; exit 1; }
+      - name: Restore all four ports in one edit
+        run: |
+          set -o pipefail
+          unikraft services edit ${{ inputs.service }} \
+            --service 443:8080/http+tls \
+            --service 8443:8081/tls \
+            --service 2053:8082/tls \
+            --service 2083:8083/tls \
+            | tee /tmp/svc.log
+          echo "=== service after edit ==="
+          unikraft services get ${{ inputs.service }} || true
+      - name: Verify all four CF ports reach Xray
+        run: |
+          sleep 20
+          for p in 443 8443 2053 2083; do
+            curl -sk --max-time 15 "https://we.spp.pp.ua:$p/" -o /tmp/r$p.html -w "port $p: code %{http_code}, bytes %{size_download}\n" || echo "port $p: curl failed"
+            if grep -qi "Service not found" /tmp/r$p.html 2>/dev/null; then echo "port $p: STILL gateway Service not found"; fi
+          done
