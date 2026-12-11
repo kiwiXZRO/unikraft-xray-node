@@ -1,0 +1,55 @@
+# 只做 --dry-run，不改任何东西：验证把原域名加回来会不会顶掉 we.spp.pp.ua。
+# 预期：如果 --domain 是“设置整张域名表”，那么同时传两个域名应得到两条；
+# 如果只传原域名，dry-run 应显示 we.spp.pp.ua 被删掉——用来确认替换语义。
+# 触发：只手动触发（Actions -> Dry-run add original domain -> Run workflow）。
+name: Dry-run add original domain
+
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: "服务组名"
+        required: true
+        default: "dark-monkey-u13abwyo"
+
+permissions:
+  contents: read
+
+jobs:
+  dry-run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Unikraft CLI
+        run: curl --proto '=https' --tlsv1.2 -fsSL https://unikraft.com/cli/install.sh | sh
+      - name: Log in and detect organization
+        run: |
+          trap 'rm -f /tmp/ukc-token' EXIT
+          printf '%s' "${{ secrets.UKC_TOKEN }}" > /tmp/ukc-token
+          chmod 600 /tmp/ukc-token
+          ok=0
+          for i in 1 2 3; do
+            if unikraft login --token /tmp/ukc-token; then ok=1; break; fi
+            sleep 10
+          done
+          test "$ok" = 1
+          ORG=$(awk '/^[[:space:]]*organization:/ {print $2; exit}' ~/.config/unikraft/config.yaml | tr -d '"')
+          if [ -z "$ORG" ]; then echo "::error::无法自动识别组织"; exit 1; fi
+          unikraft login --token /tmp/ukc-token --organization "$ORG"
+          echo "组织：$ORG"
+      - name: Show service and certificates before (read-only)
+        run: |
+          unikraft services get ${{ inputs.service }} || true
+          unikraft certificates list || true
+      - name: Dry-run A - both domains together
+        run: |
+          echo "=== A: --domain we.spp.pp.ua --domain dark-monkey-u13abwyo.sin.unikraft.app --dry-run ==="
+          unikraft services edit ${{ inputs.service }} --domain we.spp.pp.ua --domain dark-monkey-u13abwyo.sin.unikraft.app --dry-run || true
+      - name: Dry-run B - original domain alone (to confirm replace semantics)
+        run: |
+          echo "=== B: --domain dark-monkey-u13abwyo.sin.unikraft.app --dry-run (only) ==="
+          unikraft services edit ${{ inputs.service }} --domain dark-monkey-u13abwyo.sin.unikraft.app --dry-run || true
+      - name: Verify nothing changed
+        run: |
+          echo "=== service after dry-runs (must be unchanged, only we.spp.pp.ua) ==="
+          unikraft services get ${{ inputs.service }} || true
+          unikraft certificates list || true
