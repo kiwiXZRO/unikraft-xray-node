@@ -6,9 +6,10 @@
 #
 # 前置条件（只做一次）：
 #   1. UKC_TOKEN 已经加过（打镜像那一步用的就是它）。
-#   2. 再加三个 Secrets（Settings → Secrets and variables → Actions）：
-#      NODE_UUID、NODE_WS_PATH、NODE_XHTTP_PATH —— 就是建实例时填进
-#      控制台环境变量的那三个值。值只存在 Secrets 里，日志里会被打码，
+#   2. 再加六个 Secrets（Settings → Secrets and variables → Actions）：
+#      NODE_UUID、NODE_WS_PATH、NODE_XHTTP_PATH、TROJAN_PASSWORD、
+#      TROJAN_WS_PATH、VMESS_WS_PATH —— 就是建实例时填进
+#      控制台环境变量的那些值。值只存在 Secrets 里，日志里会被打码，
 #      绝不要贴到聊天、Issue 或代码里。
 #
 # 注意：这个 workflow 只打印域名，不打印节点链接。因为仓库是公开的，
@@ -50,6 +51,9 @@ jobs:
       NODE_UUID: ${{ secrets.NODE_UUID }}
       NODE_WS_PATH: ${{ secrets.NODE_WS_PATH }}
       NODE_XHTTP_PATH: ${{ secrets.NODE_XHTTP_PATH }}
+      TROJAN_PASSWORD: ${{ secrets.TROJAN_PASSWORD }}
+      TROJAN_WS_PATH: ${{ secrets.TROJAN_WS_PATH }}
+      VMESS_WS_PATH: ${{ secrets.VMESS_WS_PATH }}
     steps:
       - name: Install Unikraft CLI
         run: curl --proto '=https' --tlsv1.2 -fsSL https://unikraft.com/cli/install.sh | sh
@@ -91,7 +95,7 @@ jobs:
       - name: Check node secrets
         run: |
           missing=""
-          for v in NODE_UUID NODE_WS_PATH NODE_XHTTP_PATH; do
+          for v in NODE_UUID NODE_WS_PATH NODE_XHTTP_PATH TROJAN_PASSWORD TROJAN_WS_PATH VMESS_WS_PATH; do
             if [ -z "${!v}" ]; then missing="$missing $v"; fi
           done
           if [ -n "$missing" ]; then
@@ -106,13 +110,16 @@ jobs:
             --image ${{ steps.login.outputs.org }}/${{ steps.login.outputs.repo }}:${{ inputs.tag }} \
             -n ${{ inputs.name }} \
             -m 256MiB --vcpus 1 \
-            -p 443:8080/http+tls -p 8443:8081/tls \
+            -p 443:8080/http+tls -p 8443:8081/tls -p 2053:8082/tls -p 2083:8083/tls \
             --scale-to-zero policy=off \
             --restart always \
             --autostart \
             -e UUID="$NODE_UUID" \
             -e WS_PATH="$NODE_WS_PATH" \
             -e XHTTP_PATH="$NODE_XHTTP_PATH" \
+            -e TROJAN_PASSWORD="$TROJAN_PASSWORD" \
+            -e TROJAN_WS_PATH="$TROJAN_WS_PATH" \
+            -e VMESS_WS_PATH="$VMESS_WS_PATH" \
             | tee /tmp/run.log
           echo "=== 实例域名 ==="
           grep -o '[a-z0-9-]*\.${{ inputs.metro }}\.unikraft\.app' /tmp/run.log | sort -u || echo "（没从日志里抓到域名，往上翻 run 的完整输出，找 unikraft.app 结尾的地址）"
