@@ -1,0 +1,104 @@
+# 原地更新已有的 xray-node 实例，不删、不重建、不换域名。
+# 用途：绕过控制台 Turnstile / metro 事故导致 UI 打不开的问题，
+# 在 GitHub Actions runner 里用 UKC_TOKEN 直接调 Unikraft CLI。
+# 触发：只手动触发（Actions -> Update Unikraft instance -> Run workflow）。
+# 流程：登录 -> 列出实例/服务确认 xray-node 存在 -> instances edit 换镜像+加 env
+#       -> services edit 加 2053/2083 端口 -> 重启 -> 打印日志确认 8080-8083。
+# 安全：实例找不到时直接报错退出，绝不新建实例；不删除任何东西。
+name: Update Unikraft instance
+
+on:
+  workflow_dispatch:
+    inputs:
+      metro:
+        description: "机房"
+        required: true
+        default: "sin"
+      name:
+        description: "实例名字"
+        required: true
+        default: "xray-node"
+      tag:
+        description: "镜像标签"
+        required: true
+        default: "latest"
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    env:
+      NODE_UUID: ${{ secrets.NODE_UUID }}
+      NODE_WS_PATH: ${{ secrets.NODE_WS_PATH }}
+      NODE_XHTTP_PATH: ${{ secrets.NODE_XHTTP_PATH }}
+      TROJAN_PASSWORD: ${{ secrets.TROJAN_PASSWORD }}
+      TROJAN_WS_PATH: ${{ secrets.TROJAN_WS_PATH }}
+      VMESS_WS_PATH: ${{ secrets.VMESS_WS_PATH }}
+    steps:
+      - name: Install Unikraft CLI
+        run: curl --proto '=https' --tlsv1.2 -fsSL https://unikraft.com/cli/install.sh | sh
+      - name: Log in and detect organization
+        id: login
+        run: |
+          trap 'rm -f /tmp/ukc-token' EXIT
+          printf '%s' "${{ secrets.UKC_TOKEN }}" > /tmp/ukc-token
+          chmod 600 /tmp/ukc-token
+          ok=0
+          for i in 1 2 3; do
+            if unikraft login --token /tmp/ukc-token; then ok=1; break; fi
+            echo "登录失败，10 秒后重试（第 $i/3 次）…"
+            sleep 10
+          done
+          test "$ok" = 1
+          ORG=$(awk '/^[[:space:]]*organization:/ {print $2; exit}' ~/.config/unikraft/config.yaml | tr -d '"')
+          if [ -z "$ORG" ]; then echo "::error::无法自动识别组织"; exit 1; fi
+          unikraft login --token /tmp/ukc-token --organization "$ORG"
+          echo "org=$ORG" >> "$GITHUB_OUTPUT"
+          echo "组织：$ORG"
+      - name: Check node secrets
+        run: |
+          missing=""
+          for v in NODE_UUID NODE_WS_PATH NODE_XHTTP_PATH TROJAN_PASSWORD TROJAN_WS_PATH VMESS_WS_PATH; do
+            if [ -z "${!v}" ]; then missing="$missing $v"; fi
+          done
+          if [ -n "$missing" ]; then echo "::error::缺少 Secrets：$missing"; exit 1; fi
+      - name: List instances and services (read-only check)
+        run: |
+          echo "=== metros ==="
+          unikraft metros list || true
+          echo "=== instances ==="
+          unikraft instances list --metro ${{ inputs.metro }} || unikraft instances list || true
+          echo "=== services ==="
+          unikraft services list --metro ${{ inputs.metro }} || unikraft services list || true
+          echo "=== instance detail ==="
+          unikraft instances get ${{ inputs.name }} --metro ${{ inputs.metro }} || { echo "::error::找不到实例 ${{ inputs.name }}，停止，不新建"; exit 1; }
+      - name: Update instance image and env (in-place, no delete/recreate)
+        run: |
+          set -o pipefail
+          unikraft instances edit ${{ inputs.name }} --metro ${{ inputs.metro }} \
+            --image ${{ steps.login.outputs.org }}/unikraft-xray-node:${{ inputs.tag }} \
+            --pull-policy always \
+            -e UUID="$NODE_UUID" \
+            -e WS_PATH="$NODE_WS_PATH" \
+            -e XHTTP_PATH="$NODE_XHTTP_PATH" \
+            -e TROJAN_PASSWORD="$TROJAN_PASSWORD" \
+            -e TROJAN_WS_PATH="$TROJAN_WS_PATH" \
+            -e VMESS_WS_PATH="$VMESS_WS_PATH" \
+            | tee /tmp/edit.log
+      - name: Add service ports 2053 and 2083
+        run: |
+          # 服务组名与实例名相同（run -n xray-node 时自动创建）；先用实例名试，
+          # 若服务组名不同，下面 get 会报错，届时按 list 里实际名字再跑。
+          unikraft services get ${{ inputs.name }} --metro ${{ inputs.metro }} || unikraft services list --metro ${{ inputs.metro }} || true
+          unikraft services edit ${{ inputs.name }} --metro ${{ inputs.metro }} \
+            --service 2053:8082/tls \
+            --service 2083:8083/tls \
+            | tee /tmp/svc.log
+      - name: Restart and show logs
+        run: |
+          unikraft instances restart ${{ inputs.name }} --metro ${{ inputs.metro }} || true
+          sleep 20
+          unikraft instances get ${{ inputs.name }} --metro ${{ inputs.metro }} || true
+          unikraft instances logs ${{ inputs.name }} --metro ${{ inputs.metro }} || true
