@@ -36,7 +36,7 @@ jobs:
           ORG=$(awk '/^[[:space:]]*organization:/ {print $2; exit}' ~/.config/unikraft/config.yaml | tr -d '"')
           if [ -z "$ORG" ]; then echo "::error::无法自动识别组织"; exit 1; fi
           unikraft login --token /tmp/ukc-token --organization "$ORG"
-          echo "组织：$ORG" >> "$GITHUB_OUTPUT"
+          echo "org=$ORG" >> "$GITHUB_OUTPUT"
           echo "组织：$ORG"
       - name: Show instance status and logs
         run: |
