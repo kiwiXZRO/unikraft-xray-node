@@ -68,16 +68,16 @@ jobs:
         run: |
           echo "=== metros ==="
           unikraft metros list || true
-          echo "=== instances ==="
-          unikraft instances list --metro ${{ inputs.metro }} || unikraft instances list || true
+          echo "=== instances (filter metro) ==="
+          unikraft instances list --filter metro==${{ inputs.metro }} || unikraft instances list || true
           echo "=== services ==="
-          unikraft services list --metro ${{ inputs.metro }} || unikraft services list || true
+          unikraft services list || true
           echo "=== instance detail ==="
-          unikraft instances get ${{ inputs.name }} --metro ${{ inputs.metro }} || { echo "::error::找不到实例 ${{ inputs.name }}，停止，不新建"; exit 1; }
+          unikraft instances get ${{ inputs.name }} || { echo "::error::找不到实例 ${{ inputs.name }}，停止，不新建"; exit 1; }
       - name: Update instance image and env (in-place, no delete/recreate)
         run: |
           set -o pipefail
-          unikraft instances edit ${{ inputs.name }} --metro ${{ inputs.metro }} \
+          unikraft instances edit ${{ inputs.name }} \
             --image ${{ steps.login.outputs.org }}/unikraft-xray-node:${{ inputs.tag }} \
             --pull-policy always \
             -e UUID="$NODE_UUID" \
@@ -89,16 +89,16 @@ jobs:
             | tee /tmp/edit.log
       - name: Add service ports 2053 and 2083
         run: |
-          # 服务组名与实例名相同（run -n xray-node 时自动创建）；先用实例名试，
-          # 若服务组名不同，下面 get 会报错，届时按 list 里实际名字再跑。
-          unikraft services get ${{ inputs.name }} --metro ${{ inputs.metro }} || unikraft services list --metro ${{ inputs.metro }} || true
-          unikraft services edit ${{ inputs.name }} --metro ${{ inputs.metro }} \
+          # 服务组名是 dark-monkey-u13abwyo（list 输出确认），不是实例名 xray-node。
+          # --metro 只用于 create/run，get/edit/list 都没有 --metro 参数，见官方文档。
+          unikraft services get dark-monkey-u13abwyo || unikraft services list || true
+          unikraft services edit dark-monkey-u13abwyo \
             --service 2053:8082/tls \
             --service 2083:8083/tls \
             | tee /tmp/svc.log
       - name: Restart and show logs
         run: |
-          unikraft instances restart ${{ inputs.name }} --metro ${{ inputs.metro }} || true
+          unikraft instances restart ${{ inputs.name }} || true
           sleep 20
-          unikraft instances get ${{ inputs.name }} --metro ${{ inputs.metro }} || true
-          unikraft instances logs ${{ inputs.name }} --metro ${{ inputs.metro }} || true
+          unikraft instances get ${{ inputs.name }} || true
+          unikraft instances logs ${{ inputs.name }} || true
