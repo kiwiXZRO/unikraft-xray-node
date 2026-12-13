@@ -61,7 +61,7 @@ cat > /etc/xray/config.json <<EOF
 {"port":18088,"listen":"127.0.0.1","protocol":"vmess","settings":{"clients":[{"id":"${UUID}","alterId":0}]},"streamSettings":{"network":"grpc","grpcSettings":{"serviceName":"${VMESS_GRPC_SERVICE}"}},"sniffing":{"enabled":true,"destOverride":["http","tls"]}},
 {"tag":"warp-in","port":18089,"listen":"127.0.0.1","protocol":"vless","settings":{"clients":[{"id":"${UUID}"}],"decryption":"none"},"streamSettings":{"network":"ws","wsSettings":{"path":"${WARP_WS_PATH}"}},"sniffing":{"enabled":true,"destOverride":["http","tls"]}}
 ],"outbounds":[{"tag":"direct","protocol":"freedom","settings":{}},
-{"tag":"warp-out","protocol":"wireguard","settings":{"secretKey":"${WARP_PRIVATE_KEY}","address":["${WARP_ADDRESS_V4}","${WARP_ADDRESS_V6}"],"peers":[{"publicKey":"${WARP_PEER_PUBLIC_KEY}","allowedIPs":["0.0.0.0/0","::/0"],"endpoint":"engage.cloudflareclient.com:2408","keepAlive":25}],"reserved":[${WARP_RESERVED}],"mtu":1280,"kernelTun":false}}],
+{"tag":"warp-out","protocol":"wireguard","settings":{"secretKey":"${WARP_PRIVATE_KEY}","address":["${WARP_ADDRESS_V4}","${WARP_ADDRESS_V6}"],"peers":[{"publicKey":"${WARP_PEER_PUBLIC_KEY}","allowedIPs":["0.0.0.0/0","::/0"],"endpoint":"engage.cloudflareclient.com:2408","keepAlive":25}],"reserved":[${WARP_RESERVED}],"mtu":1280,"noKernelTun":true}}],
 "routing":{"domainStrategy":"AsIs","rules":[{"type":"field","inboundTag":["warp-in"],"outboundTag":"warp-out"}]}}
 EOF
 echo "xray-listening-hardened-8080-8083"
