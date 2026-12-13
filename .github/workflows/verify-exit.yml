@@ -1,0 +1,37 @@
+name: Verify node exit
+on:
+  workflow_dispatch:
+    inputs:
+      environment: {description: "GitHub Environment (sin/sfo)", required: true, default: "sin"}
+      host: {description: "node host", required: true}
+permissions: {contents: read}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    env:
+      NODE_UUID: ${{ secrets.NODE_UUID }}
+      NODE_WS_PATH: ${{ secrets.NODE_WS_PATH }}
+      WARP_WS_PATH: ${{ secrets.WARP_WS_PATH }}
+      HOST: ${{ inputs.host }}
+    steps:
+      - name: Install Xray
+        run: |
+          curl -sL -o /tmp/x.zip https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip
+          unzip -oq /tmp/x.zip xray -d /tmp && chmod +x /tmp/xray
+      - name: Test direct and WARP exits
+        run: |
+          test_exit() {
+            label="$1"; path="$2"
+            cat > /tmp/client.json <<EOF
+          {"log":{"loglevel":"warning"},"inbounds":[{"port":18090,"listen":"127.0.0.1","protocol":"socks","settings":{"udp":true}}],"outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"${HOST}","port":443,"users":[{"id":"${NODE_UUID}","encryption":"none"}]}]},"streamSettings":{"network":"ws","security":"tls","tlsSettings":{"serverName":"${HOST}","fingerprint":"chrome"},"wsSettings":{"path":"${path}","host":"${HOST}"}}}]}
+          EOF
+            /tmp/xray run -c /tmp/client.json & pid=$!
+            sleep 2
+            echo "== $label =="
+            curl -s --max-time 30 --socks5-hostname 127.0.0.1:18090 https://ipinfo.io/json || echo FAILED
+            echo
+            kill $pid; wait $pid 2>/dev/null || true
+          }
+          test_exit direct "$NODE_WS_PATH"
+          test_exit warp "$WARP_WS_PATH"
