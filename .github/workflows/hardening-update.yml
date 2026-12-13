@@ -1,0 +1,89 @@
+name: Hardening update (in-place)
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "GitHub Environment (sin/sfo)"
+        required: true
+        default: "sin"
+      metro: {description: "metro", required: true, default: "sin"}
+      name: {description: "instance name", required: true, default: "xray-node"}
+      service: {description: "service group", required: true}
+      domain1: {description: "domain 1 (CF)", required: true}
+      domain2: {description: "domain 2 (direct)", required: true}
+permissions: {contents: read}
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    env:
+      NODE_UUID: ${{ secrets.NODE_UUID }}
+      NODE_WS_PATH: ${{ secrets.NODE_WS_PATH }}
+      NODE_XHTTP_PATH: ${{ secrets.NODE_XHTTP_PATH }}
+      TROJAN_PASSWORD: ${{ secrets.TROJAN_PASSWORD }}
+      TROJAN_WS_PATH: ${{ secrets.TROJAN_WS_PATH }}
+      VMESS_WS_PATH: ${{ secrets.VMESS_WS_PATH }}
+      TROJAN_XHTTP_PATH: ${{ secrets.TROJAN_XHTTP_PATH }}
+      VMESS_XHTTP_PATH: ${{ secrets.VMESS_XHTTP_PATH }}
+      TROJAN_GRPC_SERVICE: ${{ secrets.TROJAN_GRPC_SERVICE }}
+      VMESS_GRPC_SERVICE: ${{ secrets.VMESS_GRPC_SERVICE }}
+      WARP_WS_PATH: ${{ secrets.WARP_WS_PATH }}
+      WARP_PRIVATE_KEY: ${{ secrets.WARP_PRIVATE_KEY }}
+      WARP_ADDRESS_V4: ${{ secrets.WARP_ADDRESS_V4 }}
+      WARP_ADDRESS_V6: ${{ secrets.WARP_ADDRESS_V6 }}
+      WARP_PEER_PUBLIC_KEY: ${{ secrets.WARP_PEER_PUBLIC_KEY }}
+      WARP_RESERVED: ${{ secrets.WARP_RESERVED }}
+    steps:
+      - name: Install Unikraft CLI
+        run: curl --proto '=https' --tlsv1.2 -fsSL https://unikraft.com/cli/install.sh | sh
+      - name: Login and detect org
+        id: login
+        run: |
+          trap 'rm -f /tmp/ukc-token' EXIT
+          printf '%s' "${{ secrets.UKC_TOKEN }}" > /tmp/ukc-token; chmod 600 /tmp/ukc-token
+          ok=0; for i in 1 2 3; do if unikraft login --token /tmp/ukc-token; then ok=1; break; fi; sleep 10; done
+          test "$ok" = 1
+          ORG=$(awk '/^[[:space:]]*organization:/ {print $2; exit}' ~/.config/unikraft/config.yaml | tr -d '"')
+          test -n "$ORG"
+          unikraft login --token /tmp/ukc-token --organization "$ORG"
+          echo "org=$ORG" >> "$GITHUB_OUTPUT"; echo "org: $ORG"
+      - name: Check secrets
+        run: |
+          missing=""
+          for v in NODE_UUID NODE_WS_PATH NODE_XHTTP_PATH TROJAN_PASSWORD TROJAN_WS_PATH VMESS_WS_PATH TROJAN_XHTTP_PATH VMESS_XHTTP_PATH TROJAN_GRPC_SERVICE VMESS_GRPC_SERVICE WARP_WS_PATH WARP_PRIVATE_KEY WARP_ADDRESS_V4 WARP_ADDRESS_V6 WARP_PEER_PUBLIC_KEY WARP_RESERVED; do
+            if [ -z "${!v}" ]; then missing="$missing $v"; fi
+          done
+          if [ -n "$missing" ]; then echo "::error::missing secrets:$missing"; exit 1; fi
+      - name: Verify instance exists (no create)
+        run: unikraft instances get ${{ inputs.name }}
+      - name: Update image and env in-place
+        run: |
+          unikraft instances edit ${{ inputs.name }} \
+            --image ${{ steps.login.outputs.org }}/unikraft-xray-node:latest \
+            --pull-policy always \
+            -e UUID="$NODE_UUID" -e WS_PATH="$NODE_WS_PATH" -e XHTTP_PATH="$NODE_XHTTP_PATH" \
+            -e TROJAN_PASSWORD="$TROJAN_PASSWORD" -e TROJAN_WS_PATH="$TROJAN_WS_PATH" \
+            -e TROJAN_WS_PATH="$TROJAN_WS_PATH" -e VMESS_WS_PATH="$VMESS_WS_PATH" -e TROJAN_XHTTP_PATH="$TROJAN_XHTTP_PATH" \
+            -e VMESS_XHTTP_PATH="$VMESS_XHTTP_PATH" -e TROJAN_GRPC_SERVICE="$TROJAN_GRPC_SERVICE" \
+            -e VMESS_GRPC_SERVICE="$VMESS_GRPC_SERVICE" \
+            -e WARP_WS_PATH="$WARP_WS_PATH" -e WARP_PRIVATE_KEY="$WARP_PRIVATE_KEY" \
+            -e WARP_ADDRESS_V4="$WARP_ADDRESS_V4" -e WARP_ADDRESS_V6="$WARP_ADDRESS_V6" \
+            -e WARP_PEER_PUBLIC_KEY="$WARP_PEER_PUBLIC_KEY" -e WARP_RESERVED="$WARP_RESERVED"
+      - name: Set full ports and domains (replace semantics - pass ALL)
+        run: |
+          unikraft services edit ${{ inputs.service }} \
+            --service 443:8080/http+tls \
+            --service 8443:8081/tls \
+            --service 2053:8082/tls \
+            --service 2083:8083/tls \
+            --domain ${{ inputs.domain1 }} \
+            --domain ${{ inputs.domain2 }}
+      - name: Restart and logs
+        run: |
+          unikraft instances restart ${{ inputs.name }} || true
+          sleep 25
+          unikraft instances get ${{ inputs.name }} || true
+          unikraft instances logs ${{ inputs.name }} || true
+          echo "=== camouflage check ==="
+          curl -s -o /dev/null -w "direct443 %{http_code}\n" --max-time 20 https://${{ inputs.domain2 }}/ || true
+          curl -s -o /dev/null -w "cf443 %{http_code}\n" --max-time 20 https://${{ inputs.domain1 }}/ || true

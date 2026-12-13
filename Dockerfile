@@ -19,7 +19,7 @@ RUN apk add --no-cache curl unzip ca-certificates \
  && /usr/local/bin/xray version
 
 FROM alpine:latest
-RUN apk add --no-cache ca-certificates
+RUN apk add --no-cache ca-certificates nginx
 COPY --from=fetch /usr/local/bin/xray /usr/local/bin/xray
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh

@@ -1,104 +1,70 @@
 #!/bin/sh
-# 容器启动时用环境变量生成 xray 配置，再启动 xray。
-# UUID / WS_PATH / XHTTP_PATH / TROJAN_PASSWORD / TROJAN_WS_PATH / VMESS_WS_PATH
-# 由 deploy.sh 在 `unikraft run -e` 里传入，不写进镜像。
-# 端口：8080 = VLESS+WS，8081 = VLESS+XHTTP，8082 = Trojan+WS，8083 = VMess+WS。
-# 平台在外层终结 TLS 再以明文 HTTP 转进来，所以 xray 四个入站都不开 TLS、不放证书：
-#   443:8080/http+tls  -> WS 入站（HTTP 模式，支持 WS Upgrade）
-#   8443:8081/tls      -> XHTTP 入站（TCP 模式，TLS 终结后转发明文 HTTP；8443 只能用 tls，不能加 http）
-#   2053:8082/tls      -> Trojan+WS 入站（同理，2053 只能用 tls）
-#   2083:8083/tls      -> VMess+WS 入站（同理，2083 只能用 tls）
-# XHTTP 服务端 mode 用 auto（接受 packet-up / stream-up / stream-one），
-# 客户端链接统一用 packet-up：对 CDN / 反向代理兼容性最高，CF 前置也走这条。
-# VMess 复用同一个 UUID，不再单独设 VMESS_UUID。
+# Hardened: nginx front (camouflage) + xray internal.
+# Public (gateway TLS terminated): 443->8080 VLESS-WS, 8443->8081 XHTTP family
+# (VLESS/Trojan/VMess by path), 2053->8082 Trojan-WS+gRPC, 2083->8083 VMess-WS+gRPC.
+# Unknown paths serve camouflage site. XHTTP padding on.
+# WARP: extra VLESS-WS inbound on 443 (random path) routed to WireGuard/WARP outbound.
 set -eu
-
-UUID="${UUID:?必须设置 UUID 环境变量}"
-WS_PATH="${WS_PATH:-/ws}"
-XHTTP_PATH="${XHTTP_PATH:-/xhttp}"
-TROJAN_PASSWORD="${TROJAN_PASSWORD:?必须设置 TROJAN_PASSWORD 环境变量}"
-TROJAN_WS_PATH="${TROJAN_WS_PATH:-/trojan-ws}"
+UUID="${UUID:?}"; WS_PATH="${WS_PATH:-/ws}"; XHTTP_PATH="${XHTTP_PATH:-/xhttp}"
+TROJAN_PASSWORD="${TROJAN_PASSWORD:?}"; TROJAN_WS_PATH="${TROJAN_WS_PATH:-/trojan-ws}"
 VMESS_WS_PATH="${VMESS_WS_PATH:-/vmess-ws}"
-
-mkdir -p /etc/xray
-cat > /etc/xray/config.json <<EOF
-{
-  "log": { "loglevel": "warning" },
-  "inbounds": [
-    {
-      "port": 8080,
-      "listen": "0.0.0.0",
-      "protocol": "vless",
-      "settings": {
-        "clients": [ { "id": "${UUID}" } ],
-        "decryption": "none"
-      },
-      "streamSettings": {
-        "network": "ws",
-        "wsSettings": { "path": "${WS_PATH}" }
-      },
-      "sniffing": { "enabled": true, "destOverride": ["http", "tls"] }
-    },
-    {
-      "port": 8081,
-      "listen": "0.0.0.0",
-      "protocol": "vless",
-      "settings": {
-        "clients": [ { "id": "${UUID}" } ],
-        "decryption": "none"
-      },
-      "streamSettings": {
-        "network": "xhttp",
-        "xhttpSettings": { "path": "${XHTTP_PATH}", "mode": "auto" }
-      },
-      "sniffing": { "enabled": true, "destOverride": ["http", "tls"] }
-    },
-    {
-      "port": 8082,
-      "listen": "0.0.0.0",
-      "protocol": "trojan",
-      "settings": {
-        "clients": [ { "password": "${TROJAN_PASSWORD}" } ]
-      },
-      "streamSettings": {
-        "network": "ws",
-        "wsSettings": { "path": "${TROJAN_WS_PATH}" }
-      },
-      "sniffing": { "enabled": true, "destOverride": ["http", "tls"] }
-    },
-    {
-      "port": 8083,
-      "listen": "0.0.0.0",
-      "protocol": "vmess",
-      "settings": {
-        "clients": [ { "id": "${UUID}", "alterId": 0 } ]
-      },
-      "streamSettings": {
-        "network": "ws",
-        "wsSettings": { "path": "${VMESS_WS_PATH}" }
-      },
-      "sniffing": { "enabled": true, "destOverride": ["http", "tls"] }
-    }
-  ],
-  "outbounds": [ { "protocol": "freedom", "settings": {} } ]
+TROJAN_XHTTP_PATH="${TROJAN_XHTTP_PATH:?}"; VMESS_XHTTP_PATH="${VMESS_XHTTP_PATH:?}"
+TROJAN_GRPC_SERVICE="${TROJAN_GRPC_SERVICE:?}"; VMESS_GRPC_SERVICE="${VMESS_GRPC_SERVICE:?}"
+WARP_WS_PATH="${WARP_WS_PATH:?}"; WARP_PRIVATE_KEY="${WARP_PRIVATE_KEY:?}"
+WARP_ADDRESS_V4="${WARP_ADDRESS_V4:?}"; WARP_ADDRESS_V6="${WARP_ADDRESS_V6:?}"
+WARP_PEER_PUBLIC_KEY="${WARP_PEER_PUBLIC_KEY:?}"; WARP_RESERVED="${WARP_RESERVED:?}"
+mkdir -p /etc/xray /tmp/site
+cat > /tmp/site/index.html <<'HTML'
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Northwind Studio</title><style>body{font-family:system-ui,sans-serif;margin:0;color:#222}header{padding:64px 24px;text-align:center;background:#f5f7fa}main{max-width:720px;margin:40px auto;padding:0 24px;line-height:1.7}footer{text-align:center;color:#888;padding:32px}</style></head><body><header><h1>Northwind Studio</h1><p>Design &amp; engineering consultancy</p></header><main><p>We help small teams ship reliable web products. Our practice covers product design, frontend engineering and cloud infrastructure.</p><p>Currently accepting a limited number of engagements for the coming quarter. Please reach out through your usual channel to discuss availability.</p></main><footer>&copy; 2026 Northwind Studio</footer></body></html>
+HTML
+cat > /tmp/nginx.conf <<NGINX
+worker_processes 1;
+error_log /dev/stderr warn;
+pid /tmp/nginx.pid;
+events { worker_connections 512; }
+http { access_log off; client_max_body_size 0; sendfile on;
+ proxy_http_version 1.1; proxy_set_header Host \$host;
+ proxy_set_header X-Real-IP \$remote_addr; proxy_buffering off;
+ proxy_request_buffering off; proxy_read_timeout 3600s; proxy_send_timeout 3600s;
+ server { listen 8080; root /tmp/site; index index.html;
+  location ${WS_PATH} { proxy_pass http://127.0.0.1:18080;
+   proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; }
+  location ${WARP_WS_PATH} { proxy_pass http://127.0.0.1:18089;
+   proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; }
+  location / { try_files \$uri \$uri/ =404; } }
+ server { listen 8081; root /tmp/site; index index.html;
+  location ${XHTTP_PATH} { proxy_pass http://127.0.0.1:18081; }
+  location ${TROJAN_XHTTP_PATH} { proxy_pass http://127.0.0.1:18084; }
+  location ${VMESS_XHTTP_PATH} { proxy_pass http://127.0.0.1:18085; }
+  location / { try_files \$uri \$uri/ =404; } }
+ server { listen 8082 http2; root /tmp/site; index index.html;
+  location ${TROJAN_WS_PATH} { proxy_pass http://127.0.0.1:18082;
+   proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; }
+  location /${TROJAN_GRPC_SERVICE} { grpc_pass grpc://127.0.0.1:18087; grpc_read_timeout 3600s; grpc_send_timeout 3600s; }
+  location / { try_files \$uri \$uri/ =404; } }
+ server { listen 8083 http2; root /tmp/site; index index.html;
+  location ${VMESS_WS_PATH} { proxy_pass http://127.0.0.1:18083;
+   proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; }
+  location /${VMESS_GRPC_SERVICE} { grpc_pass grpc://127.0.0.1:18088; grpc_read_timeout 3600s; grpc_send_timeout 3600s; }
+  location / { try_files \$uri \$uri/ =404; } }
 }
+NGINX
+cat > /etc/xray/config.json <<EOF
+{"log":{"loglevel":"warning"},"inbounds":[
+{"port":18080,"listen":"127.0.0.1","protocol":"vless","settings":{"clients":[{"id":"${UUID}"}],"decryption":"none"},"streamSettings":{"network":"ws","wsSettings":{"path":"${WS_PATH}"}},"sniffing":{"enabled":true,"destOverride":["http","tls"]}},
+{"port":18081,"listen":"127.0.0.1","protocol":"vless","settings":{"clients":[{"id":"${UUID}"}],"decryption":"none"},"streamSettings":{"network":"xhttp","xhttpSettings":{"path":"${XHTTP_PATH}","mode":"auto","extra":{"xPaddingBytes":"100-1000"}}},"sniffing":{"enabled":true,"destOverride":["http","tls"]}},
+{"port":18082,"listen":"127.0.0.1","protocol":"trojan","settings":{"clients":[{"password":"${TROJAN_PASSWORD}"}]},"streamSettings":{"network":"ws","wsSettings":{"path":"${TROJAN_WS_PATH}"}},"sniffing":{"enabled":true,"destOverride":["http","tls"]}},
+{"port":18083,"listen":"127.0.0.1","protocol":"vmess","settings":{"clients":[{"id":"${UUID}","alterId":0}]},"streamSettings":{"network":"ws","wsSettings":{"path":"${VMESS_WS_PATH}"}},"sniffing":{"enabled":true,"destOverride":["http","tls"]}},
+{"port":18084,"listen":"127.0.0.1","protocol":"trojan","settings":{"clients":[{"password":"${TROJAN_PASSWORD}"}]},"streamSettings":{"network":"xhttp","xhttpSettings":{"path":"${TROJAN_XHTTP_PATH}","mode":"auto","extra":{"xPaddingBytes":"100-1000"}}},"sniffing":{"enabled":true,"destOverride":["http","tls"]}},
+{"port":18085,"listen":"127.0.0.1","protocol":"vmess","settings":{"clients":[{"id":"${UUID}","alterId":0}]},"streamSettings":{"network":"xhttp","xhttpSettings":{"path":"${VMESS_XHTTP_PATH}","mode":"auto","extra":{"xPaddingBytes":"100-1000"}}},"sniffing":{"enabled":true,"destOverride":["http","tls"]}},
+{"port":18087,"listen":"127.0.0.1","protocol":"trojan","settings":{"clients":[{"password":"${TROJAN_PASSWORD}"}]},"streamSettings":{"network":"grpc","grpcSettings":{"serviceName":"${TROJAN_GRPC_SERVICE}"}},"sniffing":{"enabled":true,"destOverride":["http","tls"]}},
+{"port":18088,"listen":"127.0.0.1","protocol":"vmess","settings":{"clients":[{"id":"${UUID}","alterId":0}]},"streamSettings":{"network":"grpc","grpcSettings":{"serviceName":"${VMESS_GRPC_SERVICE}"}},"sniffing":{"enabled":true,"destOverride":["http","tls"]}},
+{"tag":"warp-in","port":18089,"listen":"127.0.0.1","protocol":"vless","settings":{"clients":[{"id":"${UUID}"}],"decryption":"none"},"streamSettings":{"network":"ws","wsSettings":{"path":"${WARP_WS_PATH}"}},"sniffing":{"enabled":true,"destOverride":["http","tls"]}}
+],"outbounds":[{"tag":"direct","protocol":"freedom","settings":{}},
+{"tag":"warp-out","protocol":"wireguard","settings":{"secretKey":"${WARP_PRIVATE_KEY}","address":["${WARP_ADDRESS_V4}","${WARP_ADDRESS_V6}"],"peers":[{"publicKey":"${WARP_PEER_PUBLIC_KEY}","allowedIPs":["0.0.0.0/0","::/0"],"endpoint":"engage.cloudflareclient.com:2408","keepAlive":25}],"reserved":[${WARP_RESERVED}],"mtu":1280}}],
+"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","inboundTag":["warp-in"],"outboundTag":"warp-out"}]}}
 EOF
-
-echo "[entrypoint] xray listening on 8080 (vless ws ${WS_PATH}), 8081 (vless xhttp ${XHTTP_PATH}), 8082 (trojan ws ${TROJAN_WS_PATH}), 8083 (vmess ws ${VMESS_WS_PATH})"
-# 把节点链接也打到日志里，控制台 Logs 页就能直接复制导入。
-# 容器启动时不知道平台分配的域名，所以 DOMAIN 要手动加一个环境变量：
-# 控制台实例页 Runtime 里加 DOMAIN=<绿框里的域名> 再重启，日志里就会出现下面几条链接。
-# （不加 DOMAIN 也没事，只是日志里不打印链接；链接照样可以用 gen_links.py 在本地生成。）
-# 注意：日志是明文，Trojan 链接里带密码，打印前只打 VLESS/VMess，Trojan 链接不在日志里打。
-if [ -n "${DOMAIN:-}" ]; then
-  _ws_noslash="${WS_PATH#/}"
-  _xhttp_noslash="${XHTTP_PATH#/}"
-  _vmess_noslash="${VMESS_WS_PATH#/}"
-  echo "[entrypoint] 节点链接（直接复制到 v2rayN / v2rayNG 导入）："
-  echo "[entrypoint] vless://${UUID}@${DOMAIN}:443?encryption=none&security=tls&sni=${DOMAIN}&fp=chrome&type=ws&host=${DOMAIN}&path=%2F${_ws_noslash}#Unikraft-WS-Direct"
-  echo "[entrypoint] vless://${UUID}@${DOMAIN}:8443?encryption=none&security=tls&sni=${DOMAIN}&fp=chrome&type=xhttp&host=${DOMAIN}&path=%2F${_xhttp_noslash}&mode=packet-up#Unikraft-XHTTP-Direct"
-  echo "[entrypoint] VMess WS 在 2083 端口，路径 ${VMESS_WS_PATH}，用 gen_links.py 生成 vmess:// 链接导入（UUID 与 VLESS 相同）"
-else
-  echo "[entrypoint] 提示：加环境变量 DOMAIN=<你的域名> 再重启，日志里会直接打印节点链接（可复制导入）"
-fi
+echo "xray-listening-hardened-8080-8083"
+nginx -c /tmp/nginx.conf -t
+nginx -c /tmp/nginx.conf
 exec /usr/local/bin/xray run -c /etc/xray/config.json
