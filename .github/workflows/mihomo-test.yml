@@ -20,11 +20,14 @@ jobs:
           extra=[]
           for p in proxies:
               n=p["name"]
-              if "Unikraft" in n and ("Trojan-XHTTP" in n or "VMess-XHTTP" in n):
+              if False:
                   for tag,alpn in [("alpn-11",["http/1.1"])]:
                       q=copy.deepcopy(p); q["name"]=n+"-"+tag; q["alpn"]=alpn; extra.append(q)
               if "Solare-AMS-Trojan" in n:
-                  q=copy.deepcopy(p); q["name"]=n+"-tlsfalse"; q["tls"]=False; extra.append(q)
+                  for tag,mod in [("tlsfalse",{"tls":False}),("skipcert",{"tls":True,"skip-cert-verify":True}),("tlsfalse-nohost",{"tls":False})]:
+                      q=copy.deepcopy(p); q["name"]=n+"-"+tag; q.update(mod)
+                      if tag=="tlsfalse-nohost" and "ws-opts" in q: q["ws-opts"].pop("headers",None)
+                      extra.append(q)
           proxies+=extra
           yaml.safe_dump({"mixed-port":7890,"external-controller":"127.0.0.1:9090","mode":"global","log-level":"warning","proxies":proxies},open("config.yaml","w"),allow_unicode=True)
           open("names.txt","w").write("\n".join(p["name"] for p in extra))
