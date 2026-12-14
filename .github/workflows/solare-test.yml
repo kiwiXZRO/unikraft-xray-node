@@ -16,7 +16,7 @@ jobs:
           import json,os
           cfg={"log":{"loglevel":"debug"},"inbounds":[{"port":10808,"listen":"127.0.0.1","protocol":"socks","settings":{"udp":True}}],
           "outbounds":[{"protocol":"trojan","settings":{"servers":[{"address":"164.152.123.70","port":26021,"password":os.environ["TROJAN_PASSWORD"]}]},
-          "streamSettings":{"network":"ws","security":"tls","tlsSettings":{"serverName":"ams02.solare.cc","allowInsecure":True},"wsSettings":{"path":"/2b7d879caf29","headers":{"Host":"ams02.solare.cc"}}}}]}
+          "streamSettings":{"network":"ws","security":"tls","tlsSettings":{"serverName":"ams02.solare.cc","pinnedPeerCertSha256":"391898966ba5d5ed9c0eaae9471e3b228d3f2961de7f17cb99109ccb256182cf"},"wsSettings":{"path":"/2b7d879caf29","headers":{"Host":"ams02.solare.cc"}}}}]}
           json.dump(cfg,open("client.json","w"))
           PY
           ./xray run -c client.json > xray.log 2>&1 &
