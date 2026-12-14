@@ -74,7 +74,7 @@ jobs:
                   p=subprocess.Popen(["./xray","run","-c","c.json"],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
                   time.sleep(2)
                   r=subprocess.run(["curl","-s","--socks5-hostname",f"127.0.0.1:{port}","--max-time","12","http://ip-api.com/json/?fields=status,country,city"],capture_output=True,text=True)
-                  print(name,"=>",r.stdout.strip()[:100] or "FAIL")
+                  print(name,"=>",r.stdout.strip()[:100] or "FAIL", list(q.keys()) if "q" in dir() else "")
                   p.terminate()
               except Exception as e:
                   print(name,"ERR",str(e)[:100])
