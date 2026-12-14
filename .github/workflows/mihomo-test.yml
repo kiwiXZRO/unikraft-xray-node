@@ -20,8 +20,8 @@ jobs:
           extra=[]
           for p in proxies:
               n=p["name"]
-              if "XHTTP-Direct-Xray+Bettbox" in n or "gRPC" in n and "Unikraft" in n or "HTTPUpgrade" in n:
-                  for tag,alpn in [("alpn-h2",["h2"]),("alpn-11",["http/1.1"]),("alpn-both",["h2","http/1.1"])]:
+              if "Unikraft" in n and ("Trojan-XHTTP" in n or "VMess-XHTTP" in n):
+                  for tag,alpn in [("alpn-11",["http/1.1"])]:
                       q=copy.deepcopy(p); q["name"]=n+"-"+tag; q["alpn"]=alpn; extra.append(q)
               if "Solare-AMS-Trojan" in n:
                   q=copy.deepcopy(p); q["name"]=n+"-tlsfalse"; q["tls"]=False; extra.append(q)
