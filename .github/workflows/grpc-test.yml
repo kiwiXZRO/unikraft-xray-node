@@ -1,0 +1,35 @@
+name: Xray gRPC test
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        required: true
+        type: choice
+        options: [sin, sfo]
+      host:
+        required: true
+        type: string
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    env:
+      TROJAN_PASSWORD: ${{ secrets.TROJAN_PASSWORD }}
+      TROJAN_GRPC_SERVICE: ${{ secrets.TROJAN_GRPC_SERVICE }}
+      HOST: ${{ inputs.host }}
+    steps:
+      - name: Xray trojan gRPC client test
+        run: |
+          curl -sL -o xray.zip https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip
+          unzip -o -q xray.zip xray && chmod +x xray
+          python3 - <<'PY'
+          import json,os
+          cfg={"inbounds":[{"port":10808,"listen":"127.0.0.1","protocol":"socks","settings":{"udp":True}}],
+          "outbounds":[{"protocol":"trojan","settings":{"servers":[{"address":os.environ["HOST"],"port":2053,"password":os.environ["TROJAN_PASSWORD"]}]},
+          "streamSettings":{"network":"grpc","security":"tls","tlsSettings":{"serverName":os.environ["HOST"],"fingerprint":"chrome","alpn":["h2"]},"grpcSettings":{"serviceName":os.environ["TROJAN_GRPC_SERVICE"]}}}]}
+          json.dump(cfg,open("client.json","w"))
+          PY
+          ./xray run -c client.json > xray.log 2>&1 &
+          sleep 3
+          curl -s --socks5-hostname 127.0.0.1:10808 --max-time 15 http://ip-api.com/json/?fields=status,country,city,query || echo GRPC-FAILED
+          echo; tail -5 xray.log
