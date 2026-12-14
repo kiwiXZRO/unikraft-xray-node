@@ -29,6 +29,13 @@ jobs:
               name=urllib.parse.unquote(link.split("#",1)[1]) if "#" in link else ""
               return name
           sel=[l for l in links if pat in parse(l)]
+          if pat.startswith("vmessport:"):
+              pp=pat.split(":")[1]
+              sel=[]
+              for l in links:
+                  if l.startswith("vmess://"):
+                      d=json.loads(base64.b64decode(l[8:].split("#")[0]))
+                      if str(d.get("port"))==pp: sel.append(l)
           print("selected",len(sel)); [print("NAME",parse(l)) for l in links if "VMess" in parse(l) or "vmess" in l[:6]]
           def stream(q,host):
               net=q.get("type",["tcp"])[0]
