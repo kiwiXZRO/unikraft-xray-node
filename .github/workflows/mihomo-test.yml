@@ -23,7 +23,7 @@ jobs:
               if False:
                   for tag,alpn in [("alpn-11",["http/1.1"])]:
                       q=copy.deepcopy(p); q["name"]=n+"-"+tag; q["alpn"]=alpn; extra.append(q)
-              if "Solare-AMS" in n:
+              if "Enzonic" in n or "SS2022" in n:
                   q=copy.deepcopy(p); q["name"]=n+"-asis"; extra.append(q)
           proxies+=extra
           yaml.safe_dump({"mixed-port":7890,"external-controller":"127.0.0.1:9090","mode":"global","log-level":"warning","proxies":proxies},open("config.yaml","w"),allow_unicode=True)
