@@ -1,0 +1,74 @@
+name: Node xray test
+on:
+  workflow_dispatch:
+    inputs:
+      pattern:
+        description: name substring
+        required: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      SUB_URL: ${{ secrets.MISUB_SUB_URL }}
+      PATTERN: ${{ inputs.pattern }}
+    steps:
+      - name: Test matching nodes with Xray
+        run: |
+          curl -sL -o xray.zip https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip
+          unzip -o -q xray.zip xray && chmod +x xray
+          curl -s -A "v2rayNG/1.9" "$SUB_URL" -o sub.b64
+          python3 - <<'PY'
+          import base64, json, os, re, urllib.parse, subprocess, time, socket
+          raw=open("sub.b64").read().strip()
+          try: text=base64.b64decode(raw).decode()
+          except Exception: text=raw
+          links=[l.strip() for l in text.splitlines() if "://" in l]
+          print("links",len(links))
+          pat=os.environ["PATTERN"]
+          def parse(link):
+              name=urllib.parse.unquote(link.split("#",1)[1]) if "#" in link else ""
+              return name
+          sel=[l for l in links if pat in parse(l)]
+          print("selected",len(sel))
+          def stream(q,host):
+              net=q.get("type",["tcp"])[0]
+              ss={"network":net,"security":q.get("security",["none"])[0]}
+              if ss["security"]=="tls":
+                  ss["tlsSettings"]={"serverName":q.get("sni",[host])[0]}
+                  if q.get("alpn"): ss["tlsSettings"]["alpn"]=q["alpn"][0].split(",")
+                  if q.get("pcs"): ss["tlsSettings"]["pinnedPeerCertSha256"]=q["pcs"][0]
+              if net=="ws":
+                  ss["wsSettings"]={"path":q.get("path",["/"])[0],"headers":{"Host":q.get("host",[host])[0]}}
+              elif net=="xhttp":
+                  ss["xhttpSettings"]={"path":q.get("path",["/"])[0],"host":q.get("host",[host])[0],"mode":q.get("mode",["auto"])[0]}
+              elif net=="grpc":
+                  ss["grpcSettings"]={"serviceName":q.get("serviceName",[""])[0]}
+              return ss
+          port=10810
+          for link in sel:
+              name=parse(link); port+=1
+              try:
+                  if link.startswith("vmess://"):
+                      d=json.loads(base64.b64decode(link[8:].split("#")[0]))
+                      q={"type":[d.get("net","tcp")],"security":[d.get("tls") or "none"],"sni":[d.get("sni") or d.get("host") or d["add"]],"path":[d.get("path","/")],"host":[d.get("host") or d["add"]],"mode":[d.get("mode","auto")],"serviceName":[d.get("path","")]}
+                      if d.get("alpn"): q["alpn"]=[d["alpn"]]
+                      out={"protocol":"vmess","settings":{"vnext":[{"address":d["add"],"port":int(d["port"]),"users":[{"id":d["id"],"alterId":int(d.get("aid",0)),"security":d.get("scy","auto")}]}]},"streamSettings":stream(q,d["add"])}
+                  else:
+                      u=urllib.parse.urlparse(link); q=urllib.parse.parse_qs(u.query)
+                      proto=u.scheme
+                      if proto=="vless":
+                          out={"protocol":"vless","settings":{"vnext":[{"address":u.hostname,"port":u.port,"users":[{"id":urllib.parse.unquote(u.username),"encryption":"none"}]}]},"streamSettings":stream(q,u.hostname)}
+                      elif proto=="trojan":
+                          out={"protocol":"trojan","settings":{"servers":[{"address":u.hostname,"port":u.port,"password":urllib.parse.unquote(u.username)}]},"streamSettings":stream(q,u.hostname)}
+                      else:
+                          print(name,"SKIP",proto); continue
+                  cfg={"log":{"loglevel":"warning"},"inbounds":[{"port":port,"listen":"127.0.0.1","protocol":"socks"}],"outbounds":[out]}
+                  json.dump(cfg,open("c.json","w"))
+                  p=subprocess.Popen(["./xray","run","-c","c.json"],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+                  time.sleep(2)
+                  r=subprocess.run(["curl","-s","--socks5-hostname",f"127.0.0.1:{port}","--max-time","12","http://ip-api.com/json/?fields=status,country,city"],capture_output=True,text=True)
+                  print(name,"=>",r.stdout.strip()[:100] or "FAIL")
+                  p.terminate()
+              except Exception as e:
+                  print(name,"ERR",str(e)[:100])
+          PY
