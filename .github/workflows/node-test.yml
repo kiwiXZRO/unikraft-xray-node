@@ -29,7 +29,7 @@ jobs:
               name=urllib.parse.unquote(link.split("#",1)[1]) if "#" in link else ""
               return name
           sel=[l for l in links if pat in parse(l)]
-          print("selected",len(sel))
+          print("selected",len(sel)); [print("NAME",parse(l)) for l in links if "VMess" in parse(l) or "vmess" in l[:6]]
           def stream(q,host):
               net=q.get("type",["tcp"])[0]
               ss={"network":net,"security":q.get("security",["none"])[0]}
