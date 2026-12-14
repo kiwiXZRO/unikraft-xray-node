@@ -22,3 +22,19 @@ jobs:
           sleep 3
           curl -s --socks5-hostname 127.0.0.1:10808 --max-time 15 http://ip-api.com/json/?fields=status,country,city,query || echo XRAY-TROJAN-FAILED
           echo; grep -iE 'error|rejected' xray.log | tail -3 || true
+      - name: Node trojan handshake test
+        run: |
+          npm init -y >/dev/null 2>&1; npm i ws >/dev/null 2>&1
+          cat > client.js <<'JS'
+          const WebSocket=require('ws'), crypto=require('crypto');
+          const hash=crypto.createHash('sha224').update(process.env.TROJAN_PASSWORD).digest('hex');
+          const host='example.com';
+          const hdr=Buffer.concat([Buffer.from(hash),Buffer.from('\r\n'),Buffer.from([1,3,host.length]),Buffer.from(host),Buffer.from([0,80]),Buffer.from('\r\n'),Buffer.from('GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n')]);
+          const ws=new WebSocket('ws://164.152.123.70:26021/2b7d879caf29',{headers:{Host:'ams02.solare.cc'}});
+          ws.on('open',()=>{console.log('WS OPEN');ws.send(hdr)});
+          ws.on('message',d=>{console.log('RESP',d.toString().slice(0,60));process.exit(0)});
+          ws.on('close',(c,r)=>{console.log('CLOSED',c,r.toString());process.exit(1)});
+          ws.on('error',e=>{console.log('ERR',e.message);process.exit(1)});
+          setTimeout(()=>{console.log('TIMEOUT');process.exit(1)},10000);
+          JS
+          node client.js || echo NODE-TROJAN-FAILED
