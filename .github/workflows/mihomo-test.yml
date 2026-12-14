@@ -12,16 +12,23 @@ jobs:
           curl -sL -o mihomo.gz https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-linux-amd64-compatible-v1.19.35.gz
           gunzip mihomo.gz && chmod +x mihomo && ./mihomo -v
           curl -s -A "ClashforWindows/0.20" "$SUB_URL" -o sub.yaml
+          pip install -q pyyaml
           python3 - <<'PY'
-          import re
-          s=open("sub.yaml").read()
-          # keep only proxies section, build minimal config
-          sec=s.split("proxy-groups:")[0]
-          proxies=sec[sec.index("proxies:"):]
-          open("config.yaml","w").write("mixed-port: 7890\nexternal-controller: 127.0.0.1:9090\nmode: global\nlog-level: warning\n"+proxies)
-          names=re.findall(r'-\s*name:\s*"?([^"\n]+)"?',proxies)
-          open("names.txt","w").write("\n".join(n.strip() for n in names))
-          print("proxies",len(names))
+          import yaml, copy
+          d=yaml.safe_load(open("sub.yaml"))
+          proxies=d["proxies"]
+          extra=[]
+          for p in proxies:
+              n=p["name"]
+              if "XHTTP-Direct-Xray+Bettbox" in n or "gRPC" in n and "Unikraft" in n or "HTTPUpgrade" in n:
+                  for tag,alpn in [("alpn-h2",["h2"]),("alpn-11",["http/1.1"]),("alpn-both",["h2","http/1.1"])]:
+                      q=copy.deepcopy(p); q["name"]=n+"-"+tag; q["alpn"]=alpn; extra.append(q)
+              if "Solare-AMS-Trojan" in n:
+                  q=copy.deepcopy(p); q["name"]=n+"-tlsfalse"; q["tls"]=False; extra.append(q)
+          proxies+=extra
+          yaml.safe_dump({"mixed-port":7890,"external-controller":"127.0.0.1:9090","mode":"global","log-level":"warning","proxies":proxies},open("config.yaml","w"),allow_unicode=True)
+          open("names.txt","w").write("\n".join(p["name"] for p in extra))
+          print("variants",len(extra))
           PY
           ./mihomo -d . -f config.yaml > mihomo.log 2>&1 &
           sleep 5
