@@ -13,15 +13,15 @@ jobs:
           unzip -o -q xray.zip xray && chmod +x xray
           python3 - <<'PY'
           import json,os
-          cfg={"inbounds":[{"port":10808,"listen":"127.0.0.1","protocol":"socks","settings":{"udp":True}}],
+          cfg={"log":{"loglevel":"debug"},"inbounds":[{"port":10808,"listen":"127.0.0.1","protocol":"socks","settings":{"udp":True}}],
           "outbounds":[{"protocol":"trojan","settings":{"servers":[{"address":"164.152.123.70","port":26021,"password":os.environ["TROJAN_PASSWORD"]}]},
           "streamSettings":{"network":"ws","security":"none","wsSettings":{"path":"/2b7d879caf29","headers":{"Host":"ams02.solare.cc"}}}}]}
           json.dump(cfg,open("client.json","w"))
           PY
           ./xray run -c client.json > xray.log 2>&1 &
           sleep 3
-          curl -s --socks5-hostname 127.0.0.1:10808 --max-time 15 http://ip-api.com/json/?fields=status,country,city,query || echo XRAY-TROJAN-FAILED
-          echo; grep -iE 'error|rejected' xray.log | tail -3 || true
+          curl -sv --socks5-hostname 127.0.0.1:10808 --max-time 15 http://example.com/ -o /dev/null 2>&1 | tail -5; curl -s --socks5-hostname 127.0.0.1:10808 --max-time 15 http://ip-api.com/json/?fields=status,country,city,query || echo XRAY-TROJAN-FAILED
+          echo; tail -15 xray.log
       - name: Node trojan handshake test
         run: |
           npm init -y >/dev/null 2>&1; npm i ws >/dev/null 2>&1
