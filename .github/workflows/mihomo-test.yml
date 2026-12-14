@@ -23,11 +23,8 @@ jobs:
               if False:
                   for tag,alpn in [("alpn-11",["http/1.1"])]:
                       q=copy.deepcopy(p); q["name"]=n+"-"+tag; q["alpn"]=alpn; extra.append(q)
-              if "Solare-AMS-Trojan" in n:
-                  for tag,mod in [("tlsfalse",{"tls":False}),("skipcert",{"tls":True,"skip-cert-verify":True}),("tlsfalse-nohost",{"tls":False})]:
-                      q=copy.deepcopy(p); q["name"]=n+"-"+tag; q.update(mod)
-                      if tag=="tlsfalse-nohost" and "ws-opts" in q: q["ws-opts"].pop("headers",None)
-                      extra.append(q)
+              if "Solare-AMS" in n:
+                  extra.append(copy.deepcopy(p))
           proxies+=extra
           yaml.safe_dump({"mixed-port":7890,"external-controller":"127.0.0.1:9090","mode":"global","log-level":"warning","proxies":proxies},open("config.yaml","w"),allow_unicode=True)
           open("names.txt","w").write("\n".join(p["name"] for p in extra))
