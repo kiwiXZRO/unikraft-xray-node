@@ -1,0 +1,40 @@
+name: Mihomo node test
+on:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download mihomo and subscription, test delays
+        env:
+          SUB_URL: ${{ secrets.MISUB_SUB_URL }}
+        run: |
+          curl -sL -o mihomo.gz https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-linux-amd64-compatible-v1.19.35.gz
+          gunzip mihomo.gz && chmod +x mihomo && ./mihomo -v
+          curl -s -A "ClashforWindows/0.20" "$SUB_URL" -o sub.yaml
+          python3 - <<'PY'
+          import re
+          s=open("sub.yaml").read()
+          # keep only proxies section, build minimal config
+          sec=s.split("proxy-groups:")[0]
+          proxies=sec[sec.index("proxies:"):]
+          open("config.yaml","w").write("mixed-port: 7890\nexternal-controller: 127.0.0.1:9090\nmode: global\nlog-level: warning\n"+proxies)
+          names=re.findall(r'-\s*name:\s*"?([^"\n]+)"?',proxies)
+          open("names.txt","w").write("\n".join(n.strip() for n in names))
+          print("proxies",len(names))
+          PY
+          ./mihomo -d . -f config.yaml > mihomo.log 2>&1 &
+          sleep 5
+          python3 - <<'PY'
+          import urllib.request, urllib.parse, json
+          for name in open("names.txt").read().splitlines():
+              u="http://127.0.0.1:9090/proxies/"+urllib.parse.quote(name,safe="")+"/delay?timeout=8000&url="+urllib.parse.quote("http://www.gstatic.com/generate_204",safe="")
+              try:
+                  with urllib.request.urlopen(u,timeout=15) as r:
+                      d=json.loads(r.read()); print(name,"=>",d.get("delay"),"ms")
+              except Exception as e:
+                  try: msg=e.read().decode()[:120]
+                  except Exception: msg=str(e)[:120]
+                  print(name,"=> FAIL",msg)
+          PY
+          tail -20 mihomo.log || true
