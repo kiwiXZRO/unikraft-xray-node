@@ -33,6 +33,10 @@ jobs:
       WARP_ADDRESS_V6: ${{ secrets.WARP_ADDRESS_V6 }}
       WARP_PEER_PUBLIC_KEY: ${{ secrets.WARP_PEER_PUBLIC_KEY }}
       WARP_RESERVED: ${{ secrets.WARP_RESERVED }}
+      GETIP_WS_PATH: ${{ secrets.GETIP_WS_PATH }}
+      GETIP_PRIVATE_KEY: ${{ secrets.GETIP_PRIVATE_KEY }}
+      GETIP_ADDRESS: ${{ secrets.GETIP_ADDRESS }}
+      GETIP_PEER_PUBLIC_KEY: ${{ secrets.GETIP_PEER_PUBLIC_KEY }}
     steps:
       - name: Install Unikraft CLI
         run: curl --proto '=https' --tlsv1.2 -fsSL https://unikraft.com/cli/install.sh | sh
@@ -58,17 +62,22 @@ jobs:
         run: unikraft instances get ${{ inputs.name }}
       - name: Update image and env in-place
         run: |
+          GETIP_ARGS=()
+          if [ -n "$GETIP_WS_PATH" ]; then
+            GETIP_ARGS=(-e GETIP_WS_PATH="$GETIP_WS_PATH" -e GETIP_PRIVATE_KEY="$GETIP_PRIVATE_KEY" -e GETIP_ADDRESS="$GETIP_ADDRESS" -e GETIP_PEER_PUBLIC_KEY="$GETIP_PEER_PUBLIC_KEY")
+          fi
           unikraft instances edit ${{ inputs.name }} \
             --image ${{ steps.login.outputs.org }}/unikraft-xray-node:latest \
             --pull-policy always \
             -e UUID="$NODE_UUID" -e WS_PATH="$NODE_WS_PATH" -e XHTTP_PATH="$NODE_XHTTP_PATH" \
-            -e TROJAN_PASSWORD="$TROJAN_PASSWORD" -e TROJAN_WS_PATH="$TROJAN_WS_PATH" \
+            -e TROJAN_PASSWORD="$TROJAN_PASSWORD" \
             -e TROJAN_WS_PATH="$TROJAN_WS_PATH" -e VMESS_WS_PATH="$VMESS_WS_PATH" -e TROJAN_XHTTP_PATH="$TROJAN_XHTTP_PATH" \
             -e VMESS_XHTTP_PATH="$VMESS_XHTTP_PATH" -e TROJAN_GRPC_SERVICE="$TROJAN_GRPC_SERVICE" \
             -e VMESS_GRPC_SERVICE="$VMESS_GRPC_SERVICE" \
             -e WARP_WS_PATH="$WARP_WS_PATH" -e WARP_PRIVATE_KEY="$WARP_PRIVATE_KEY" \
             -e WARP_ADDRESS_V4="$WARP_ADDRESS_V4" -e WARP_ADDRESS_V6="$WARP_ADDRESS_V6" \
-            -e WARP_PEER_PUBLIC_KEY="$WARP_PEER_PUBLIC_KEY" -e WARP_RESERVED="$WARP_RESERVED"
+            -e WARP_PEER_PUBLIC_KEY="$WARP_PEER_PUBLIC_KEY" -e WARP_RESERVED="$WARP_RESERVED" \
+            "${GETIP_ARGS[@]}"
       - name: Set full ports and domains (replace semantics - pass ALL)
         run: |
           unikraft services edit ${{ inputs.service }} \
